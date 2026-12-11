@@ -14,6 +14,14 @@ test-local.sh            # Local end-to-end test using Docker/Podman + QEMU ARM6
 systemd/
   centrunk.cc.service    # Control Channel systemd unit
   centrunk.vc.service    # Voice Channel systemd unit
+  centrunk-agent.service # Site agent unit (byte copy of myctrs agent/systemd/centrunk-agent.service)
+tests/
+  run.sh                 # Site-agent test runner (root, throwaway containers only)
+  run-in-container.sh    # Runs run.sh in Docker/Podman
+  lib.sh                 # Shared helpers and assertions
+  fake_ctrs.py           # Fake myCTRS server
+  test_*.sh              # Test cases
+  check-agent-sync.sh    # Compares embedded keys and unit with a myctrs checkout
 keys/
   ctrs.pub               # Public SSH key for ctrs service account (Ansible automation)
 .github/workflows/
@@ -47,12 +55,13 @@ TODO.md                  # Project backlog
 9. `remove_console_params` - Strip `console=` params from boot cmdline
 10. `disable_bluetooth` - Pi model-specific dtoverlay config, disable/mask BT and serial services
 11. `install_dvmhost` - Download pre-built binary from `Centrunk/dvmbins` (arch-specific `.tar.xz`)
-12. `setup_device_config` - Device authorization flow: register with CTRS server, display code, poll for authorization, download and extract config ZIP to `/opt/centrunk/configs/`. Also captures the `X-Netbird-Setup-Key` and `X-Netbird-Hostname` response headers, and caches the latter to `/opt/centrunk/netbird-hostname`. **Without a claim token the flow is exactly the original one** (interactive or `-y`): any register/poll failure or an `expired` code exits, and existing configs trigger the overwrite prompt on `/dev/tty`. With a claim token, `claim_token_pairing` runs instead: it re-registers on `expired`/401/404 and retries network errors, 403/429 and 5xx with backoff capped at 60s; `consumed` is fatal, as is a rejected token (register HTTP 410, or a response without `claimed: true`). A claimed device is approved on the myCTRS Hotspot Claims page, `/device/claims/`. With a token, existing configs are kept and pairing is skipped (no prompt). `-y` alone changes none of this
+12. `setup_device_config` - Device authorization flow: register with CTRS server, display code, poll for authorization, download and extract config ZIP to `/opt/centrunk/configs/`. Also captures the `X-Netbird-Setup-Key` and `X-Netbird-Hostname` response headers, and caches the latter to `/opt/centrunk/netbird-hostname`. Also reads `X-Site-Agent-Token` into `SITE_AGENT_TOKEN` (memory only, never printed). **Without a claim token the flow is exactly the original one** (interactive or `-y`): any register/poll failure or an `expired` code exits, and existing configs trigger the overwrite prompt on `/dev/tty`. With a claim token, `claim_token_pairing` runs instead: it re-registers on `expired`/401/404 and retries network errors, 403/429 and 5xx with backoff capped at 60s; `consumed` is fatal, as is a rejected token (register HTTP 410, or a response without `claimed: true`). A claimed device is approved on the myCTRS Hotspot Claims page, `/device/claims/`. With a token, existing configs are kept and pairing is skipped (no prompt). `-y` alone changes none of this
 12a. `load_netbird_hostname` - Recover the cached device name when this run never reached CTRS (`--skip-device-setup`, or declining the overwrite prompt). A name from the current run always wins
 12b. `set_hostname` - Rename the box to the `X-Netbird-Hostname` value, but **only** if the current hostname is still the stock `raspberrypi`; a deliberately-set hostname is left alone
 12c. `connect_netbird` - `netbird up` with the setup key, passing `--hostname "$NETBIRD_HOSTNAME"` so the VPN peer name is correct regardless of the system hostname
 13. `install_services` - Download systemd units from this repo's raw GitHub URL, enable (don't start)
 13a. `fix_permissions` - Apply ownership/permissions across the install tree
+13b. `install_site_agent` - Only when the download returned `X-Site-Agent-Token` (the site is in a myCTRS rollout ring). Fetches `${CTRS_URL}/api/agent/manifest.json`, verifies its ed25519 signature against `AGENT_MANIFEST_PUBKEY`/`AGENT_MANIFEST_PUBKEY2` with `openssl pkeyutl -verify -rawin` (fails closed), downloads `/api/agent/bin/linux-<arch>` and checks its sha256, then writes `/etc/centrunk-agent/{token (0600), config.json}`, `/usr/local/bin/centrunk-agent`, the unit, makes `/opt/centrunk/configs` root:root 0755 and enables + restarts `centrunk-agent.service`. Runs after `fix_permissions` so that chown does not undo the configs dir ownership. Any failure: nothing installed, red summary line, install continues with exit 0. Without a token: no output, no files, no requests. `--skip-services` skips it.
 14. `print_summary` - Show next steps including Netbird setup key and reboot reminder
 
 ### CLI Options
@@ -82,12 +91,21 @@ Piping does not enable non-interactive mode; pass `-y` for that. Interactive pro
     ├── configCC.yml          # Control Channel config (user-created)
     └── configVC.yml          # Voice Channel config (user-created)
 /var/log/centrunk/            # Log directory
+/etc/centrunk-agent/          # Site agent only: token (0600), config.json
+/usr/local/bin/centrunk-agent # Site agent only
+/var/lib/centrunk-agent/      # Site agent state (created by the agent)
+```
+
+On agent hosts `configs/` is root:root 0755.
+
+```
 ```
 
 ## Systemd Services
 - `centrunk.cc.service` - Control Channel: runs `/opt/centrunk/dvmhost/dvmhost -c /opt/centrunk/configs/configCC.yml`
 - `centrunk.vc.service` - Voice Channel: runs `/opt/centrunk/dvmhost/dvmhost -c /opt/centrunk/configs/configVC.yml`
 - Both: `Type=forking`, `Restart=on-abnormal`, `User=root`
+- `centrunk-agent.service` - Site agent; installed only with a token. The dash keeps it out of every `centrunk.*.service` cleanup; the agent manages the `centrunk.*` units after its first apply.
 
 ## Coding Conventions
 
@@ -117,9 +135,10 @@ Piping does not enable non-interactive mode; pass `-y` for that. Interactive pro
 
 ### Jobs (`.github/workflows/test-install.yml`)
 1. **test-install-arm64** - Real Raspberry Pi OS image via `pguyot/arm-runner-action@v2`, runs full install with `--skip-netbird --skip-services --skip-upgrade`
-2. **test-syntax** - `shellcheck` on `install.sh`, validates systemd unit structure (`[Unit]`, `[Service]`, `[Install]` sections)
+2. **test-syntax** - `shellcheck -x install.sh tests/*.sh`, validates systemd unit structure (`[Unit]`, `[Service]`, `[Install]` sections)
 3. **test-install-x86** - `bash -n` syntax check, `--help` flag test
-4. **notify-discord** - Posts results to Discord via separate webhooks for success (`DISCORD_WEBHOOK_SUCCESS`) and failure (`DISCORD_WEBHOOK_FAILURE`)
+4. **test-agent** - debian bookworm + trixie containers, `tests/run.sh`
+5. **notify-discord** - Posts results to Discord via separate webhooks for success (`DISCORD_WEBHOOK_SUCCESS`) and failure (`DISCORD_WEBHOOK_FAILURE`)
 
 ### Triggers
 - Push to `main`/`master`
@@ -127,6 +146,9 @@ Piping does not enable non-interactive mode; pass `-y` for that. Interactive pro
 - Manual `workflow_dispatch`
 
 ## Testing
+
+### Site agent tests
+`tests/run-in-container.sh` (Docker/Podman) runs the site-agent tests as root in throwaway containers; `tests/run.sh` refuses to run elsewhere.
 
 ### Local Testing (`test-local.sh`)
 - Uses Docker/Podman with QEMU ARM64 emulation
@@ -144,3 +166,7 @@ After installation, verify:
 - Installer repo raw: `https://raw.githubusercontent.com/Centrunk/hotspot-installer/main/`
 - Firmware source: `https://github.com/DVMProject/dvmfirmware-hs`
 - Netbird management: `https://netbird.centrunk.net`
+
+## Site agent key sync
+
+The embedded keys and `systemd/centrunk-agent.service` must equal myctrs `agent/internal/manifest/pubkey.txt`, `pubkey2.txt` and `agent/systemd/centrunk-agent.service`. On every myctrs key rotation step that changes `pubkey*.txt` (site-agent.md, Key rotation), update `install.sh` in the same window and run `tests/check-agent-sync.sh /path/to/myctrs`. A mismatch makes every new install fail closed (no agent). The check is manual: myctrs is private, so there is no CI job for it.

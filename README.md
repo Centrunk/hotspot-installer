@@ -89,6 +89,10 @@ stops immediately if the file is missing, empty, or not a valid token.
   shows the device code, exits on any pairing failure or expired code, and asks
   before overwriting existing configs.
 
+## Site agent
+
+When myCTRS has put the site in a rollout ring, pairing also enrolls the site agent (`centrunk-agent.service`), which keeps the site's config in step with myCTRS. Nothing changes for other sites: without a token from myCTRS the installer does exactly what it did before. If the agent step fails the installer says so and the rest of the install is unaffected; re-run the installer to retry.
+
 ## What Gets Installed
 
 ### Prerequisites
