@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034  # DEVICE_SETUP_COMPLETED and NETBIRD_AUTO_CONNECTED are set for later steps
 #
 # Centrunk DVMHost Installation Script
 # Automates installation on Raspberry Pi OS Bookworm/Trixie or Debian Trixie
@@ -36,7 +37,7 @@ NC='\033[0m' # No Color
 
 # Installer build timestamp. Auto-updated by .githooks/pre-commit on every commit.
 # Do not edit this line by hand — see .githooks/pre-commit and README.md.
-INSTALLER_VERSION="2026-10-02 03:59:56 UTC"
+INSTALLER_VERSION="2026-12-11 14:04:11 UTC"
 
 # Binary download URL
 DVMHOST_BINS_REPO="https://github.com/Centrunk/dvmbins/raw/master"
@@ -1652,5 +1653,8 @@ main() {
     print_summary
 }
 
-# Run main function
-main "$@"
+# Run main, unless a test sourced this file only for its functions
+# (tests/lib.sh sets INSTALL_SH_SOURCE_ONLY=1 for the `source` alone).
+if [[ "${INSTALL_SH_SOURCE_ONLY:-}" != "1" ]]; then
+    main "$@"
+fi

@@ -112,7 +112,7 @@ jobs:
         run: sudo apt-get install -y shellcheck
 
       - name: Check install.sh syntax
-        run: shellcheck install.sh
+        run: shellcheck -x install.sh tests/*.sh
 
       - name: Validate systemd service files
         run: |
@@ -158,11 +158,33 @@ jobs:
 
           echo "Script logic tests passed!"
 
+  test-agent:
+    name: Site agent install tests (${{ matrix.debian }})
+    runs-on: ubuntu-latest
+    container: debian:${{ matrix.debian }}-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: [bookworm, trixie]
+
+    steps:
+      - name: Install test dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            curl jq openssl ca-certificates python3 unzip xz-utils
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run site agent tests
+        run: bash tests/run.sh
+
   # Discord notification on success or failure
   notify-discord:
     name: Discord Notification
     runs-on: ubuntu-latest
-    needs: [test-install-arm64, test-syntax, test-install-x86]
+    needs: [test-install-arm64, test-syntax, test-install-x86, test-agent]
     if: always()
 
     steps:
@@ -173,9 +195,10 @@ jobs:
           ARM64_RESULT: ${{ needs.test-install-arm64.result }}
           SYNTAX_RESULT: ${{ needs.test-syntax.result }}
           X86_RESULT: ${{ needs.test-install-x86.result }}
+          AGENT_RESULT: ${{ needs.test-agent.result }}
         run: |
           # Determine overall status and webhook
-          if [[ "$ARM64_RESULT" == "success" && "$SYNTAX_RESULT" == "success" && "$X86_RESULT" == "success" ]]; then
+          if [[ "$ARM64_RESULT" == "success" && "$SYNTAX_RESULT" == "success" && "$X86_RESULT" == "success" && "$AGENT_RESULT" == "success" ]]; then
             STATUS="success"
             TITLE="✅ CI/CD Pipeline Passed"
             DESCRIPTION="All tests passed successfully!"
@@ -206,7 +229,7 @@ jobs:
             esac
           }
 
-          JOB_STATUS="$(get_emoji "$ARM64_RESULT") ARM64: $ARM64_RESULT\n$(get_emoji "$SYNTAX_RESULT") Syntax: $SYNTAX_RESULT\n$(get_emoji "$X86_RESULT") x86: $X86_RESULT"
+          JOB_STATUS="$(get_emoji "$ARM64_RESULT") ARM64: $ARM64_RESULT\n$(get_emoji "$SYNTAX_RESULT") Syntax: $SYNTAX_RESULT\n$(get_emoji "$X86_RESULT") x86: $X86_RESULT\n$(get_emoji "$AGENT_RESULT") Agent: $AGENT_RESULT"
 
           curl -H "Content-Type: application/json" \
             -d "{
