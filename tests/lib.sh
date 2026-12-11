@@ -174,3 +174,28 @@ run_full_install() {
         --skip-firmware-build --skip-platform-check --skip-user-setup \
         --skip-upgrade --ctrs-url "$T_URL"
 }
+
+T_VERSION="0.1.2-decba95ec3f6"
+T_SHA_A="$(printf 'a%.0s' {1..64})"
+T_SHA_B="$(printf 'b%.0s' {1..64})"
+
+# new_key NAME: a fresh ed25519 key in $T_KEYS/NAME.pem; prints its raw public
+# key in base64 (the format of the agent's pubkey.txt).
+new_key() {
+    openssl genpkey -algorithm ed25519 -out "$T_KEYS/$1.pem" 2>/dev/null
+    openssl pkey -in "$T_KEYS/$1.pem" -pubout -outform DER | tail -c 32 | base64 -w0
+}
+
+# write_manifest KEYNAME VERSION SHA_AMD64 SHA_ARM64: $T_STATE/manifest.json
+# signed by KEYNAME over the agent's canonical text; empty KEYNAME = unsigned.
+write_manifest() {
+    local key="$1" version="$2" amd64="$3" arm64="$4" sig=""
+    printf 'centrunk-agent-manifest/v1\nversion=%s\nlinux-amd64=%s\nlinux-arm64=%s\n' \
+        "$version" "$amd64" "$arm64" > "$T_KEYS/msg"
+    if [[ -n "$key" ]]; then
+        sig=$(openssl pkeyutl -sign -inkey "$T_KEYS/$key.pem" -rawin -in "$T_KEYS/msg" | base64 -w0)
+    fi
+    jq -n --arg v "$version" --arg a "$amd64" --arg r "$arm64" --arg s "$sig" \
+        '{version: $v, sha256: {"linux-amd64": $a, "linux-arm64": $r}}
+         + (if $s == "" then {} else {signature: $s} end)' > "$T_STATE/manifest.json"
+}

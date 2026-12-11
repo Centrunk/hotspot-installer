@@ -37,7 +37,7 @@ NC='\033[0m' # No Color
 
 # Installer build timestamp. Auto-updated by .githooks/pre-commit on every commit.
 # Do not edit this line by hand — see .githooks/pre-commit and README.md.
-INSTALLER_VERSION="2026-12-11 14:04:11 UTC"
+INSTALLER_VERSION="2026-12-11 14:06:08 UTC"
 
 # Binary download URL
 DVMHOST_BINS_REPO="https://github.com/Centrunk/dvmbins/raw/master"
@@ -71,6 +71,14 @@ FIRMWARE_CHANGED=true
 NETBIRD_SETUP_KEY=""
 NETBIRD_HOSTNAME=""
 NETBIRD_AUTO_CONNECTED=false
+
+# Site agent (myCTRS): installed only when the device download returns an
+# X-Site-Agent-Token header. ed25519 public keys (raw 32 bytes, base64) that
+# sign /api/agent/manifest.json. They MUST equal agent/internal/manifest/
+# pubkey.txt and pubkey2.txt in Centrunk/myctrs (tests/check-agent-sync.sh).
+# The second is empty except during a key rotation; either may sign.
+AGENT_MANIFEST_PUBKEY="bQWb0cVF1+3XCgPvl9suzO/UXUBouWdPH59rIDUP9ZQ="
+AGENT_MANIFEST_PUBKEY2=""
 
 # Step result tracking (set by each function, read by print_summary)
 STATUS_PLATFORM=""
@@ -1253,6 +1261,62 @@ connect_netbird() {
         print_warning "NetBird connection failed - you can retry manually after reboot"
         STATUS_NETBIRD_CONNECT="failed"
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Site agent: manifest verification. Mirrors the agent's own checks
+# (agent/internal/manifest in Centrunk/myctrs) and fails closed.
+# ---------------------------------------------------------------------------
+
+# The exact text the manifest signature covers, byte for byte the agent's
+# manifest.Message: a header line, the version, then one <arch>=<sha256> line
+# per arch in sorted order (linux-amd64 sorts before linux-arm64).
+agent_manifest_message() {
+    printf 'centrunk-agent-manifest/v1\nversion=%s\nlinux-amd64=%s\nlinux-arm64=%s\n' "$1" "$2" "$3"
+}
+
+# Write raw ed25519 public key $1 (base64 of 32 bytes) to $2 as a PEM public
+# key. The fixed 12-byte ed25519 SubjectPublicKeyInfo prefix is base64
+# "MCowBQYDK2VwAyEA"; 12 bytes is a multiple of 3, so the strings concatenate.
+agent_write_pubkey_pem() {
+    [[ "$1" =~ ^[A-Za-z0-9+/]{43}=$ ]] || return 1
+    printf -- '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA%s\n-----END PUBLIC KEY-----\n' "$1" > "$2"
+}
+
+# Verify manifest file $1 (scratch dir $2) like the agent's manifest.Verify:
+# shape first (version; exactly linux-amd64 and linux-arm64 as lowercase
+# sha256; a 64-byte base64 signature), then the ed25519 signature against the
+# embedded keys. Both keys must be well formed; either may sign. On success
+# prints "<version> <sha256 linux-amd64> <sha256 linux-arm64>"; otherwise
+# prints nothing and returns 1.
+agent_verify_manifest() {
+    local manifest="$1" work="$2" version count amd64 arm64 sig pem
+    version=$(jq -er '.version | strings' "$manifest" 2>/dev/null) || return 1
+    count=$(jq -er '.sha256 | objects | length' "$manifest" 2>/dev/null) || return 1
+    amd64=$(jq -er '.sha256["linux-amd64"] | strings' "$manifest" 2>/dev/null) || return 1
+    arm64=$(jq -er '.sha256["linux-arm64"] | strings' "$manifest" 2>/dev/null) || return 1
+    sig=$(jq -er '.signature | strings' "$manifest" 2>/dev/null) || return 1
+    [[ "$version" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(-[0-9a-f]{12})?$ ]] || return 1
+    [[ "$count" == "2" ]] || return 1
+    [[ "$amd64" =~ ^[0-9a-f]{64}$ && "$arm64" =~ ^[0-9a-f]{64}$ ]] || return 1
+    [[ "$sig" =~ ^[A-Za-z0-9+/]{86}==$ ]] || return 1
+
+    agent_manifest_message "$version" "$amd64" "$arm64" > "${work}/manifest.msg" || return 1
+    printf '%s' "$sig" | base64 -d > "${work}/manifest.sig" 2>/dev/null || return 1
+    agent_write_pubkey_pem "$AGENT_MANIFEST_PUBKEY" "${work}/pubkey1.pem" || return 1
+    rm -f "${work}/pubkey2.pem"
+    if [[ -n "$AGENT_MANIFEST_PUBKEY2" ]]; then
+        agent_write_pubkey_pem "$AGENT_MANIFEST_PUBKEY2" "${work}/pubkey2.pem" || return 1
+    fi
+    for pem in "${work}/pubkey1.pem" "${work}/pubkey2.pem"; do
+        [[ -f "$pem" ]] || continue
+        if openssl pkeyutl -verify -pubin -inkey "$pem" -rawin \
+            -in "${work}/manifest.msg" -sigfile "${work}/manifest.sig" >/dev/null 2>&1; then
+            printf '%s %s %s\n' "$version" "$amd64" "$arm64"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # Install systemd services
