@@ -37,7 +37,7 @@ NC='\033[0m' # No Color
 
 # Installer build timestamp. Auto-updated by .githooks/pre-commit on every commit.
 # Do not edit this line by hand — see .githooks/pre-commit and README.md.
-INSTALLER_VERSION="2026-12-11 14:06:08 UTC"
+INSTALLER_VERSION="2026-12-11 14:10:25 UTC"
 
 # Binary download URL
 DVMHOST_BINS_REPO="https://github.com/Centrunk/dvmbins/raw/master"
@@ -79,6 +79,13 @@ NETBIRD_AUTO_CONNECTED=false
 # The second is empty except during a key rotation; either may sign.
 AGENT_MANIFEST_PUBKEY="bQWb0cVF1+3XCgPvl9suzO/UXUBouWdPH59rIDUP9ZQ="
 AGENT_MANIFEST_PUBKEY2=""
+AGENT_BIN="/usr/local/bin/centrunk-agent"     # the unit's ExecStart
+AGENT_ETC="/etc/centrunk-agent"               # token (0600) and config.json
+AGENT_UNIT="centrunk-agent.service"           # never matched by centrunk.*.service cleanup
+AGENT_CONFIGS_DIR="/opt/centrunk/configs"
+SITE_AGENT_TOKEN=""                           # from the device download; never printed
+AGENT_FAIL_REASON=""
+AGENT_INSTALLED_VERSION=""
 
 # Step result tracking (set by each function, read by print_summary)
 STATUS_PLATFORM=""
@@ -99,6 +106,7 @@ STATUS_USER_SETUP=""
 STATUS_HOSTNAME=""
 STATUS_OSQUERY_REMOVE=""
 STATUS_PERMISSIONS=""
+STATUS_SITE_AGENT=""
 
 # Determine the real (non-root) user who invoked this script.
 # When run via `sudo`, SUDO_USER is the original user; fall back to $USER.
@@ -1134,6 +1142,9 @@ setup_device_config() {
     NETBIRD_SETUP_KEY=$(grep -i 'X-Netbird-Setup-Key' "$tmp_headers" 2>/dev/null | cut -d' ' -f2 | tr -d '\r\n' || true)
     # The server is the source of truth for this device's name (hs-<rid4>-<rfss>-<site_hex>)
     NETBIRD_HOSTNAME=$(grep -i 'X-Netbird-Hostname' "$tmp_headers" 2>/dev/null | cut -d' ' -f2 | tr -d '\r\n' || true)
+    # Site agent token: sent only for a site in a myCTRS rollout ring. Kept in
+    # memory for install_site_agent; never printed.
+    SITE_AGENT_TOKEN=$(agent_token_from_headers "$tmp_headers")
     rm -f "$tmp_headers"
 
     # 5. Clear existing configs and services, then extract new configs
@@ -1317,6 +1328,179 @@ agent_verify_manifest() {
         fi
     done
     return 1
+}
+
+# ---------------------------------------------------------------------------
+# Site agent: install. Runs only when the device download returned an
+# X-Site-Agent-Token. Nothing is written to the host until the manifest's
+# signature and the binary's sha256 have both been verified. A failure never
+# stops the install.
+# ---------------------------------------------------------------------------
+
+# Print the X-Site-Agent-Token value from a curl -D header dump (nothing when
+# the header is absent). The caller captures it; it never reaches the terminal.
+agent_token_from_headers() {
+    grep -i '^X-Site-Agent-Token:' "$1" 2>/dev/null | tail -n 1 | cut -d' ' -f2 | tr -d '\r\n' || true
+}
+
+# Download one site-agent file: HTTPS only, TLS 1.2+, curl's certificate
+# verification (never -k), no redirects, bounded size and time.
+# $1 = URL, $2 = output file, $3 = max bytes.
+agent_fetch() {
+    curl -fsS --proto '=https' --tlsv1.2 --max-time 300 --max-filesize "$3" -o "$2" "$1"
+}
+
+# Put file $1 at $2 as root:root with mode $3, atomically: a temp file in the
+# target's directory (same filesystem, created 0600 by mktemp) renamed over
+# the target, so the target is never half-written or looser than $3.
+agent_place() {
+    local tmp
+    tmp=$(mktemp "$(dirname "$2")/.centrunk-agent.XXXXXX") || return 1
+    if cat "$1" > "$tmp" && chown root:root "$tmp" && chmod "$3" "$tmp" && mv -f "$tmp" "$2"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# Write SITE_AGENT_TOKEN to $AGENT_ETC/token (root:root 0600) the same way.
+# printf is a builtin, so the token never appears on any command line.
+agent_write_token() {
+    local tmp
+    tmp=$(mktemp "${AGENT_ETC}/.centrunk-agent.XXXXXX") || return 1
+    if printf '%s\n' "$SITE_AGENT_TOKEN" > "$tmp" && chown root:root "$tmp" \
+        && chmod 0600 "$tmp" && mv -f "$tmp" "${AGENT_ETC}/token"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# Make $1 a root-owned 0755 directory. The agent refuses a directory it does
+# not own or that group/others can write.
+agent_root_dir() {
+    ( umask 077 && mkdir -p "$1" ) && chown root:root "$1" && chmod 0755 "$1"
+}
+
+# Every step of the agent install. Called in an `if`, where set -e is off:
+# each command is checked by hand. Sets AGENT_FAIL_REASON on failure and
+# AGENT_INSTALLED_VERSION on success. $1 = private scratch directory.
+agent_install_steps() {
+    local work="$1" arch server tool verified version sha_amd64 sha_arm64 expected actual
+
+    case "$(uname -m)" in
+        aarch64|arm64) arch="linux-arm64" ;;
+        x86_64|amd64) arch="linux-amd64" ;;
+        *) AGENT_FAIL_REASON="no site agent build for $(uname -m)"; return 1 ;;
+    esac
+    # The shape the agent accepts: cta_ + 43 URL-safe characters
+    if [[ ! "$SITE_AGENT_TOKEN" =~ ^cta_[A-Za-z0-9_-]{43}$ ]]; then
+        AGENT_FAIL_REASON="malformed site agent token from myCTRS"
+        return 1
+    fi
+    # The agent only talks to an https server, which config.json names
+    server="${CTRS_URL%/}"
+    if [[ ! "$server" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]]; then
+        AGENT_FAIL_REASON="CTRS URL must be https://<host>"
+        return 1
+    fi
+    for tool in curl jq openssl sha256sum systemctl; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            AGENT_FAIL_REASON="${tool} not found"
+            return 1
+        fi
+    done
+
+    # 1. Fetch and verify. Nothing on the host changes in this part.
+    if ! agent_fetch "${server}/api/agent/manifest.json" "${work}/manifest.json" 65536; then
+        AGENT_FAIL_REASON="manifest download failed"
+        return 1
+    fi
+    if ! verified=$(agent_verify_manifest "${work}/manifest.json" "$work"); then
+        AGENT_FAIL_REASON="manifest signature or format invalid"
+        return 1
+    fi
+    read -r version sha_amd64 sha_arm64 <<< "$verified"
+    expected="$sha_amd64"
+    if [[ "$arch" == "linux-arm64" ]]; then
+        expected="$sha_arm64"
+    fi
+    if ! agent_fetch "${server}/api/agent/bin/${arch}" "${work}/centrunk-agent" 67108864; then
+        AGENT_FAIL_REASON="agent binary download failed"
+        return 1
+    fi
+    actual=$(sha256sum "${work}/centrunk-agent" | cut -d' ' -f1)
+    if [[ "$actual" != "$expected" ]]; then
+        AGENT_FAIL_REASON="agent binary sha256 does not match the signed manifest"
+        return 1
+    fi
+    if ! agent_fetch "${INSTALLER_REPO_RAW}/systemd/${AGENT_UNIT}" "${work}/${AGENT_UNIT}" 65536; then
+        AGENT_FAIL_REASON="${AGENT_UNIT} download failed"
+        return 1
+    fi
+    if ! grep -qxF "ExecStart=${AGENT_BIN}" "${work}/${AGENT_UNIT}"; then
+        AGENT_FAIL_REASON="${AGENT_UNIT} does not start ${AGENT_BIN}"
+        return 1
+    fi
+    if ! jq -n --arg server "$server" '{server: $server}' > "${work}/config.json"; then
+        AGENT_FAIL_REASON="could not build config.json"
+        return 1
+    fi
+
+    # 2. Install. Everything used below has been verified.
+    if ! agent_root_dir "$AGENT_CONFIGS_DIR" || ! agent_root_dir "$AGENT_ETC"; then
+        AGENT_FAIL_REASON="could not prepare ${AGENT_CONFIGS_DIR} and ${AGENT_ETC}"
+        return 1
+    fi
+    if ! agent_place "${work}/config.json" "${AGENT_ETC}/config.json" 0644 \
+        || ! agent_write_token \
+        || ! agent_place "${work}/centrunk-agent" "$AGENT_BIN" 0755 \
+        || ! agent_place "${work}/${AGENT_UNIT}" "/etc/systemd/system/${AGENT_UNIT}" 0644; then
+        AGENT_FAIL_REASON="could not write the agent files"
+        return 1
+    fi
+    if ! systemctl daemon-reload || ! systemctl enable "$AGENT_UNIT" \
+        || ! systemctl restart "$AGENT_UNIT"; then
+        AGENT_FAIL_REASON="could not start ${AGENT_UNIT}"
+        return 1
+    fi
+    AGENT_INSTALLED_VERSION="$version"
+}
+
+# Install the myCTRS site agent when the device download returned a token
+# (the site is in a rollout ring and enrollment is allowed). Without a token
+# this does nothing and prints nothing. Never fails the install: the dvmhost
+# setup is complete without the agent, and a re-run retries.
+install_site_agent() {
+    if [[ -z "$SITE_AGENT_TOKEN" ]]; then
+        return 0
+    fi
+    if [[ "$SKIP_SERVICES" == "true" ]]; then
+        print_warning "Skipping site agent installation (--skip-services flag)"
+        STATUS_SITE_AGENT="skipped (--skip-services)"
+        SITE_AGENT_TOKEN=""
+        return 0
+    fi
+
+    print_status "myCTRS issued a site agent token - installing the site agent..."
+    local work
+    STATUS_SITE_AGENT=""
+    AGENT_FAIL_REASON=""
+    if ! work=$(mktemp -d); then
+        AGENT_FAIL_REASON="could not create a temporary directory"
+    elif agent_install_steps "$work"; then
+        STATUS_SITE_AGENT="installed (${AGENT_INSTALLED_VERSION})"
+        print_status "Site agent ${AGENT_INSTALLED_VERSION} installed and started (${AGENT_UNIT})"
+    fi
+    if [[ -z "$STATUS_SITE_AGENT" ]]; then
+        AGENT_FAIL_REASON="${AGENT_FAIL_REASON:-unknown error}"
+        STATUS_SITE_AGENT="failed (${AGENT_FAIL_REASON})"
+        print_error "Site agent NOT installed: ${AGENT_FAIL_REASON}"
+        print_error "The rest of the installation is not affected. Re-run the installer to try again."
+    fi
+    [[ -n "${work:-}" ]] && rm -rf "$work"
+    SITE_AGENT_TOKEN=""
+    return 0
 }
 
 # Install systemd services
@@ -1632,12 +1816,18 @@ print_summary() {
     print_step "Systemd services"     "$STATUS_SERVICES"
     print_step "Service account"      "$STATUS_USER_SETUP"
     print_step "File permissions"     "$STATUS_PERMISSIONS"
+    if [[ -n "$STATUS_SITE_AGENT" ]]; then
+        print_step "Site agent"           "$STATUS_SITE_AGENT"
+    fi
     echo ""
 
     echo "Key Paths:"
     echo "  Binary:   /opt/centrunk/dvmhost/dvmhost"
     echo "  Configs:  /opt/centrunk/configs/"
     echo "  Logs:     /var/log/centrunk/"
+    if [[ "$STATUS_SITE_AGENT" == installed* ]]; then
+        echo "  Agent:    ${AGENT_BIN} (${AGENT_UNIT})"
+    fi
     echo ""
 
     # Conditional next-steps section
@@ -1650,6 +1840,9 @@ print_summary() {
         has_next_steps=true
     fi
     if [[ "$STATUS_NETBIRD_CONNECT" == "no setup key" && "$SKIP_NETBIRD" != "true" && "${NETBIRD_ALREADY_RUNNING:-false}" != "true" ]]; then
+        has_next_steps=true
+    fi
+    if [[ "$STATUS_SITE_AGENT" == failed* ]]; then
         has_next_steps=true
     fi
 
@@ -1670,6 +1863,9 @@ print_summary() {
         fi
         if [[ "$STATUS_NETBIRD_CONNECT" == "no setup key" && "$SKIP_NETBIRD" != "true" && "${NETBIRD_ALREADY_RUNNING:-false}" != "true" ]]; then
             echo "  - Configure Netbird: re-run installer without --skip-device-setup to get a setup key"
+        fi
+        if [[ "$STATUS_SITE_AGENT" == failed* ]]; then
+            echo "  - The site agent was not installed: ${AGENT_FAIL_REASON}. Re-run the installer to enroll it again."
         fi
         echo ""
     fi
@@ -1714,6 +1910,7 @@ main() {
     connect_netbird
     install_services
     fix_permissions
+    install_site_agent
     print_summary
 }
 

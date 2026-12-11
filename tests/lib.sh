@@ -199,3 +199,49 @@ write_manifest() {
         '{version: $v, sha256: {"linux-amd64": $a, "linux-arm64": $r}}
          + (if $s == "" then {} else {signature: $s} end)' > "$T_STATE/manifest.json"
 }
+
+T_TOKEN2="cta_ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210-_ZyXwV"
+
+t_arch() {
+    case "$(uname -m)" in
+        aarch64) echo "linux-arm64" ;;
+        *) echo "linux-amd64" ;;
+    esac
+}
+
+# use_key NAME: a fresh key NAME becomes the installer's only embedded key.
+use_key() {
+    AGENT_MANIFEST_PUBKEY=$(new_key "$1")
+    AGENT_MANIFEST_PUBKEY2=""
+}
+
+# setup_agent_release KEYNAME [LABEL]: fake agent binaries for both arches and
+# a manifest over their sha256, signed by KEYNAME.
+setup_agent_release() {
+    local arch label="${2:-v1}"
+    mkdir -p "$T_STATE/bin"
+    for arch in linux-amd64 linux-arm64; do
+        printf '#!/bin/sh\necho fake centrunk-agent %s %s\n' "$arch" "$label" > "$T_STATE/bin/$arch"
+    done
+    write_manifest "$1" "$T_VERSION" \
+        "$(sha256sum < "$T_STATE/bin/linux-amd64" | cut -d' ' -f1)" \
+        "$(sha256sum < "$T_STATE/bin/linux-arm64" | cut -d' ' -f1)"
+}
+
+# run_agent_install OUT: install_site_agent with T_TOKEN, output to OUT; the
+# token must never be printed.
+run_agent_install() {
+    SITE_AGENT_TOKEN="$T_TOKEN"
+    install_site_agent > "$1" 2>&1
+    assert_not_contains "$1" "$T_TOKEN"
+}
+
+# Nothing of the agent on the host, and the configs dir as reset_host left it.
+assert_agent_not_installed() {
+    assert_absent /etc/centrunk-agent
+    assert_absent /usr/local/bin/centrunk-agent
+    assert_absent /etc/systemd/system/centrunk-agent.service
+    assert_eq "$(find /usr/local/bin /etc/systemd/system -maxdepth 1 -name '.centrunk-agent.*' | wc -l)" "0"
+    assert_not_contains "$T_SYSTEMCTL_LOG" "centrunk-agent"
+    assert_mode /opt/centrunk/configs 775 "$T_USER"
+}

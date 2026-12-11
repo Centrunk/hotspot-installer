@@ -1,0 +1,55 @@
+# Installed by the hotspot installer (site agent E) next to
+# /usr/local/bin/centrunk-agent and /etc/centrunk-agent/token (0600).
+# Named centrunk-agent (dash) so the installer's centrunk.*.service cleanup
+# and the agent's own unit management never match it.
+[Unit]
+Description=Centrunk site agent (myCTRS config channel)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# Root: manages the centrunk.* dvmhost units and /opt/centrunk/configs, and
+# replaces its own binary in /usr/local/bin on self-update.
+User=root
+ExecStart=/usr/local/bin/centrunk-agent
+# The agent logs to the journal natively (structured fields, real priorities)
+# over /run/systemd/journal/socket: that needs AF_UNIX below, and /run stays
+# visible (ProtectSystem=strict only makes it read-only, which does not stop
+# connecting to a socket). The identifier is logx.DefaultIdentifier.
+SyslogIdentifier=centrunk-agent
+Restart=always
+RestartSec=5
+# On stop the agent finishes an in-flight apply or update (drainTimeout,
+# 4 min) before exiting; systemd waits longer before SIGKILL.
+TimeoutStopSec=5min
+# SIGTERM goes to the agent only, so a systemctl restart it started keeps
+# running while it drains; SIGKILL hits the whole cgroup at the timeout.
+KillMode=mixed
+# Sandbox. Writable: exactly what the agent writes. systemctl and
+# systemd-run talk to PID 1 over D-Bus, so unit changes and restarts are not
+# confined by it. Sub-project F (apt upgrades) will need to relax this.
+ProtectSystem=strict
+StateDirectory=centrunk-agent
+StateDirectoryMode=0700
+ReadWritePaths=-/opt/centrunk/configs /etc/systemd/system /usr/local/bin
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
