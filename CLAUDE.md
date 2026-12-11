@@ -98,9 +98,6 @@ Piping does not enable non-interactive mode; pass `-y` for that. Interactive pro
 
 On agent hosts `configs/` is root:root 0755.
 
-```
-```
-
 ## Systemd Services
 - `centrunk.cc.service` - Control Channel: runs `/opt/centrunk/dvmhost/dvmhost -c /opt/centrunk/configs/configCC.yml`
 - `centrunk.vc.service` - Voice Channel: runs `/opt/centrunk/dvmhost/dvmhost -c /opt/centrunk/configs/configVC.yml`

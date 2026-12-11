@@ -16,7 +16,10 @@ embedded() {
 
 status=0
 want=$(tr -d '[:space:]' < "${AGENT_DIR}/internal/manifest/pubkey.txt")
-if [[ "$(embedded AGENT_MANIFEST_PUBKEY)" != "$want" ]]; then
+if [[ -z "$want" || -z "$(embedded AGENT_MANIFEST_PUBKEY)" ]]; then
+    echo "AGENT_MANIFEST_PUBKEY or agent/internal/manifest/pubkey.txt is empty or missing"
+    status=1
+elif [[ "$(embedded AGENT_MANIFEST_PUBKEY)" != "$want" ]]; then
     echo "AGENT_MANIFEST_PUBKEY differs from agent/internal/manifest/pubkey.txt"
     status=1
 fi

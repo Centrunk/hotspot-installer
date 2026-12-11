@@ -28,3 +28,13 @@ test_sync_check_fails_on_key_or_unit_drift() {
     echo "# drift" >> "$d/agent/systemd/centrunk-agent.service"
     assert_fails bash "$REPO_DIR/tests/check-agent-sync.sh" "$d"
 }
+
+test_sync_check_fails_on_primary_key_drift_or_empty() {
+    local d
+    d=$(fake_myctrs)
+    new_key rotated > "$d/agent/internal/manifest/pubkey.txt"
+    assert_fails bash "$REPO_DIR/tests/check-agent-sync.sh" "$d"
+    d=$(fake_myctrs)
+    : > "$d/agent/internal/manifest/pubkey.txt"
+    assert_fails bash "$REPO_DIR/tests/check-agent-sync.sh" "$d"
+}
