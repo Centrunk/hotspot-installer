@@ -1,0 +1,4 @@
+centrunk-agent-manifest/v1
+version=99999.0.1
+linux-amd64=200b6e76fff550d595a3279ca5d759a0eea872a009a9680f45d88e15504cb571
+linux-arm64=f42845b2f1883fe25d8ae8b1a8fa05fcd06c18833e73fb0358dd258e7cdeb1f5

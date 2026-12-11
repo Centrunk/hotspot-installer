@@ -93,6 +93,8 @@ stops immediately if the file is missing, empty, or not a valid token.
 
 When myCTRS has put the site in a rollout ring, pairing also enrolls the site agent (`centrunk-agent.service`), which keeps the site's config in step with myCTRS. Nothing changes for other sites: without a token from myCTRS the installer does exactly what it did before. If the agent step fails the installer says so and the rest of the install is unaffected; re-run the installer to retry.
 
+On a site-agent host, a re-run that does not pair (declining the overwrite prompt, `--skip-device-setup`, or a site that has left its ring) leaves `/opt/centrunk/configs` root-owned (`root:root`, `0755`) because the agent refuses any other owner. A re-run that pairs again keeps other keys in `/etc/centrunk-agent/config.json` (such as `log_level`) and only sets `server`.
+
 ## What Gets Installed
 
 ### Prerequisites

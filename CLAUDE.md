@@ -146,6 +146,7 @@ On agent hosts `configs/` is root:root 0755.
 
 ### Site agent tests
 `tests/run-in-container.sh` (Docker/Podman) runs the site-agent tests as root in throwaway containers; `tests/run.sh` refuses to run elsewhere.
+`tests/fixtures/kat/` holds manifests signed by the Go agent's `manifest.Sign` with a throwaway key (public key only) and the `manifest.Message` bytes, so CI checks byte-for-byte openssl compatibility without Go.
 
 ### Local Testing (`test-local.sh`)
 - Uses Docker/Podman with QEMU ARM64 emulation
@@ -163,6 +164,10 @@ After installation, verify:
 - Installer repo raw: `https://raw.githubusercontent.com/Centrunk/hotspot-installer/main/`
 - Firmware source: `https://github.com/DVMProject/dvmfirmware-hs`
 - Netbird management: `https://netbird.centrunk.net`
+
+## Site agent hosts and reruns
+
+`fix_permissions` hands `/opt/centrunk` to the sudo user, but when `/etc/centrunk-agent/token` exists it then restores `/opt/centrunk/configs` to `root:root` `0755` (the agent refuses a configs dir that is not root-owned or is group/other-writable). Hosts without that token file behave exactly as before. A rerun with a token keeps unrelated `config.json` keys (e.g. `log_level`) and only sets `server`. Agent fetches use `curl -q` (no `~/.curlrc`), and the unit is accepted only with exactly one `Exec*` line, the expected `ExecStart=`.
 
 ## Site agent key sync
 

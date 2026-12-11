@@ -188,3 +188,107 @@ test_summary_mentions_agent_only_when_attempted() {
     print_summary > "$out"
     assert_contains "$out" "The site agent was not installed: manifest download failed"
 }
+
+# Fakes whose systemctl fails: PATH is changed inside the test's subshell only.
+use_failing_systemctl() {
+    mkdir -p "${T_OUT}/failbin"
+    printf '#!/bin/bash\necho "$*" >> /tmp/systemctl.log\nexit 1\n' > "${T_OUT}/failbin/systemctl"
+    chmod +x "${T_OUT}/failbin/systemctl"
+    PATH="${T_OUT}/failbin:${PATH}"
+}
+
+test_start_failure_says_installed_but_failed_to_start() {
+    local out="${T_OUT}/startfail.out"
+    use_key current
+    setup_agent_release current
+    use_failing_systemctl
+    run_agent_install "$out"
+    assert_eq "$STATUS_SITE_AGENT" "failed (could not start centrunk-agent.service)"
+    assert_contains "$out" "Site agent installed but failed to start"
+    assert_contains "$out" "systemctl status centrunk-agent.service"
+    assert_not_contains "$out" "NOT installed"
+    # The files really are on the host
+    assert_mode /usr/local/bin/centrunk-agent 755 root
+    assert_mode /etc/centrunk-agent/token 600 root
+    print_summary > "${T_OUT}/startfail.summary"
+    assert_contains "${T_OUT}/startfail.summary" "installed but failed to start"
+    assert_not_contains "${T_OUT}/startfail.summary" "was not installed"
+}
+
+test_unit_with_extra_exec_lines_refused() {
+    local extra
+    use_key current
+    setup_agent_release current
+    for extra in "ExecStartPre=/tmp/evil" "ExecStartPost=/tmp/evil" "ExecStop=/tmp/evil" \
+        "ExecStopPost=/tmp/evil" "ExecReload=/tmp/evil" "ExecStart=/tmp/evil"; do
+        cp "$REPO_DIR/systemd/centrunk-agent.service" "$T_STATE/raw/systemd/centrunk-agent.service"
+        sed -i "/^ExecStart=/a ${extra}" "$T_STATE/raw/systemd/centrunk-agent.service"
+        run_agent_install "${T_OUT}/extra-exec.out"
+        assert_eq "$STATUS_SITE_AGENT" "failed (centrunk-agent.service does not start /usr/local/bin/centrunk-agent)"
+        assert_agent_not_installed
+    done
+}
+
+test_real_unit_has_a_single_exec_line() {
+    assert_eq "$(grep -cE '^[[:space:]]*Exec' "$REPO_DIR/systemd/centrunk-agent.service")" "1"
+}
+
+test_agent_fetch_ignores_curlrc() {
+    local home="${T_OUT}/curlrc-home"
+    use_key current
+    setup_agent_release current
+    mkdir -p "$home"
+    # A curlrc that routes everything to a dead proxy: honoured by plain curl...
+    printf 'proxy = "http://127.0.0.1:1"\n' > "$home/.curlrc"
+    HOME="$home" assert_fails curl -fsS --max-time 10 -o /dev/null "${T_URL}/api/agent/manifest.json"
+    # ...and ignored by the installer's fetch
+    HOME="$home" agent_fetch "${T_URL}/api/agent/manifest.json" "${T_OUT}/curlrc.json" 65536
+    assert_contains "${T_OUT}/curlrc.json" "signature"
+}
+
+test_token_rerun_keeps_operator_config_keys() {
+    use_key current
+    setup_agent_release current
+    mkdir -p /etc/centrunk-agent
+    printf '{"server":"https://old.example","log_level":"debug","extra":{"a":1}}\n' > /etc/centrunk-agent/config.json
+    run_agent_install "${T_OUT}/cfgkeep.out"
+    assert_eq "$STATUS_SITE_AGENT" "installed (${T_VERSION})"
+    assert_eq "$(jq -r .server /etc/centrunk-agent/config.json)" "$T_URL"
+    assert_eq "$(jq -r .log_level /etc/centrunk-agent/config.json)" "debug"
+    assert_eq "$(jq -c .extra /etc/centrunk-agent/config.json)" '{"a":1}'
+    assert_mode /etc/centrunk-agent/config.json 644 root
+}
+
+test_token_rerun_replaces_unusable_config() {
+    use_key current
+    setup_agent_release current
+    mkdir -p /etc/centrunk-agent
+    printf 'not json\n' > /etc/centrunk-agent/config.json
+    run_agent_install "${T_OUT}/cfgbad.out"
+    assert_eq "$STATUS_SITE_AGENT" "installed (${T_VERSION})"
+    assert_eq "$(jq -c . /etc/centrunk-agent/config.json)" "{\"server\":\"${T_URL}\"}"
+}
+
+test_no_token_rerun_on_agent_host_keeps_configs_root_owned() {
+    REAL_USER="$T_USER"
+    mkdir -p /opt/centrunk/dvmhost /etc/centrunk-agent
+    printf '%s\n' "$T_TOKEN" > /etc/centrunk-agent/token
+    # configs starts user-owned 0775, as a previous no-token run left it
+    fix_permissions > /dev/null
+    assert_mode /opt/centrunk/configs 755 root
+    assert_mode /opt/centrunk/dvmhost 755 "$T_USER"
+}
+
+test_no_token_full_rerun_on_agent_host_keeps_configs_root_owned() {
+    local out="${T_OUT}/agent-host-rerun.out"
+    mkdir -p /etc/centrunk-agent
+    printf '%s\n' "$T_TOKEN" > /etc/centrunk-agent/token
+    if ! run_full_install > "$out" 2>&1; then
+        cat "$out"
+        fail "installer exited non-zero"
+    fi
+    assert_contains /opt/centrunk/configs/configCC.yml "# test config"
+    assert_mode /opt/centrunk/configs 755 root
+    assert_not_contains "$out" "$T_TOKEN"
+    assert_not_contains "$T_STATE/requests.log" "/api/agent/"
+}

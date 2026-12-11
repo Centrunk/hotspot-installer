@@ -1,5 +1,4 @@
 #!/bin/bash
-# shellcheck disable=SC2034  # DEVICE_SETUP_COMPLETED and NETBIRD_AUTO_CONNECTED are set for later steps
 #
 # Centrunk DVMHost Installation Script
 # Automates installation on Raspberry Pi OS Bookworm/Trixie or Debian Trixie
@@ -37,7 +36,7 @@ NC='\033[0m' # No Color
 
 # Installer build timestamp. Auto-updated by .githooks/pre-commit on every commit.
 # Do not edit this line by hand — see .githooks/pre-commit and README.md.
-INSTALLER_VERSION="2026-12-11 14:14:27 UTC"
+INSTALLER_VERSION="2026-12-11 14:25:57 UTC"
 
 # Binary download URL
 DVMHOST_BINS_REPO="https://github.com/Centrunk/dvmbins/raw/master"
@@ -86,6 +85,7 @@ AGENT_CONFIGS_DIR="/opt/centrunk/configs"
 SITE_AGENT_TOKEN=""                           # from the device download; never printed
 AGENT_FAIL_REASON=""
 AGENT_INSTALLED_VERSION=""
+AGENT_FILES_INSTALLED=false                   # true once the agent files are on the host
 
 # Step result tracking (set by each function, read by print_summary)
 STATUS_PLATFORM=""
@@ -1161,6 +1161,7 @@ setup_device_config() {
     # 7. Cache the assigned device name for re-runs that skip this flow
     save_netbird_hostname
 
+    # shellcheck disable=SC2034  # read by later steps
     DEVICE_SETUP_COMPLETED=true
     STATUS_DEVICE_SETUP="provisioned"
     print_status "Configuration files installed to /opt/centrunk/configs/"
@@ -1266,6 +1267,7 @@ connect_netbird() {
     print_status "NetBird setup key received from CTRS, joining VPN..."
     if netbird up "${nb_args[@]}"; then
         print_status "NetBird connected successfully"
+        # shellcheck disable=SC2034  # read by later steps
         NETBIRD_AUTO_CONNECTED=true
         STATUS_NETBIRD_CONNECT="connected"
     else
@@ -1343,11 +1345,12 @@ agent_token_from_headers() {
     grep -i '^X-Site-Agent-Token:' "$1" 2>/dev/null | tail -n 1 | cut -d' ' -f2 | tr -d '\r\n' || true
 }
 
-# Download one site-agent file: HTTPS only, TLS 1.2+, curl's certificate
-# verification (never -k), no redirects, bounded size and time.
+# Download one site-agent file: ignores ~/.curlrc (-q must be first), HTTPS
+# only, TLS 1.2+, curl's certificate verification (never -k), no redirects,
+# bounded size and time.
 # $1 = URL, $2 = output file, $3 = max bytes.
 agent_fetch() {
-    curl -fsS --proto '=https' --tlsv1.2 --max-time 300 --max-filesize "$3" -o "$2" "$1"
+    curl -q -fsS --proto '=https' --tlsv1.2 --max-time 300 --max-filesize "$3" -o "$2" "$1"
 }
 
 # Put file $1 at $2 as root:root with mode $3, atomically: a temp file in the
@@ -1438,11 +1441,22 @@ agent_install_steps() {
         AGENT_FAIL_REASON="${AGENT_UNIT} download failed"
         return 1
     fi
-    if ! grep -qxF "ExecStart=${AGENT_BIN}" "${work}/${AGENT_UNIT}"; then
+    # Exactly one Exec* line, and it is the expected ExecStart: no
+    # ExecStartPre/Post, ExecStop*, ExecReload or second ExecStart
+    if [[ "$(grep -cE '^[[:space:]]*Exec' "${work}/${AGENT_UNIT}")" != "1" ]] \
+        || ! grep -qxF "ExecStart=${AGENT_BIN}" "${work}/${AGENT_UNIT}"; then
         AGENT_FAIL_REASON="${AGENT_UNIT} does not start ${AGENT_BIN}"
         return 1
     fi
-    if ! jq -n --arg server "$server" '{server: $server}' > "${work}/config.json"; then
+    # config.json: keep the keys an operator set (log_level, ...) and set
+    # server; a missing or unparsable file is replaced by {server} alone.
+    if [[ -f "${AGENT_ETC}/config.json" ]] \
+        && jq -e 'type == "object"' "${AGENT_ETC}/config.json" >/dev/null 2>&1; then
+        cp "${AGENT_ETC}/config.json" "${work}/config.base" || return 1
+    else
+        printf '{}\n' > "${work}/config.base" || return 1
+    fi
+    if ! jq --arg server "$server" '. + {server: $server}' "${work}/config.base" > "${work}/config.json"; then
         AGENT_FAIL_REASON="could not build config.json"
         return 1
     fi
@@ -1459,6 +1473,7 @@ agent_install_steps() {
         AGENT_FAIL_REASON="could not write the agent files"
         return 1
     fi
+    AGENT_FILES_INSTALLED=true
     if ! systemctl daemon-reload || ! systemctl enable "$AGENT_UNIT" \
         || ! systemctl restart "$AGENT_UNIT"; then
         AGENT_FAIL_REASON="could not start ${AGENT_UNIT}"
@@ -1486,6 +1501,7 @@ install_site_agent() {
     local work
     STATUS_SITE_AGENT=""
     AGENT_FAIL_REASON=""
+    AGENT_FILES_INSTALLED=false
     if ! work=$(mktemp -d); then
         AGENT_FAIL_REASON="could not create a temporary directory"
     elif agent_install_steps "$work"; then
@@ -1495,8 +1511,13 @@ install_site_agent() {
     if [[ -z "$STATUS_SITE_AGENT" ]]; then
         AGENT_FAIL_REASON="${AGENT_FAIL_REASON:-unknown error}"
         STATUS_SITE_AGENT="failed (${AGENT_FAIL_REASON})"
-        print_error "Site agent NOT installed: ${AGENT_FAIL_REASON}"
-        print_error "The rest of the installation is not affected. Re-run the installer to try again."
+        if [[ "$AGENT_FILES_INSTALLED" == "true" ]]; then
+            print_error "Site agent installed but failed to start: ${AGENT_FAIL_REASON}"
+            print_error "Check 'systemctl status ${AGENT_UNIT}', or re-run the installer to try again."
+        else
+            print_error "Site agent NOT installed: ${AGENT_FAIL_REASON}"
+            print_error "The rest of the installation is not affected. Re-run the installer to try again."
+        fi
     fi
     [[ -n "${work:-}" ]] && rm -rf "$work"
     SITE_AGENT_TOKEN=""
@@ -1763,6 +1784,13 @@ fix_permissions() {
     print_status "Setting ownership of /opt/centrunk to ${REAL_USER}..."
     chown -R "${REAL_USER}:" /opt/centrunk
     print_status "Ownership of /opt/centrunk set to ${REAL_USER}"
+    # On a site-agent host the configs directory stays root:root 0755: the
+    # agent refuses one that is not root-owned or that group/others can write.
+    if [[ -e "${AGENT_ETC}/token" && -d "$AGENT_CONFIGS_DIR" ]]; then
+        chown root:root "$AGENT_CONFIGS_DIR"
+        chmod 0755 "$AGENT_CONFIGS_DIR"
+        print_status "Kept ${AGENT_CONFIGS_DIR} root-owned for the site agent"
+    fi
     STATUS_PERMISSIONS="set (${REAL_USER})"
 }
 
@@ -1865,7 +1893,12 @@ print_summary() {
             echo "  - Configure Netbird: re-run installer without --skip-device-setup to get a setup key"
         fi
         if [[ "$STATUS_SITE_AGENT" == failed* ]]; then
-            echo "  - The site agent was not installed: ${AGENT_FAIL_REASON}. Re-run the installer to enroll it again."
+            if [[ "$AGENT_FILES_INSTALLED" == "true" ]]; then
+                echo "  - The site agent was installed but failed to start: ${AGENT_FAIL_REASON}."
+                echo "    Check: systemctl status ${AGENT_UNIT}, or re-run the installer."
+            else
+                echo "  - The site agent was not installed: ${AGENT_FAIL_REASON}. Re-run the installer to enroll it again."
+            fi
         fi
         echo ""
     fi
