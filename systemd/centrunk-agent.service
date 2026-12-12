@@ -28,10 +28,17 @@ TimeoutStopSec=5min
 KillMode=mixed
 # Sandbox. Writable: exactly what the agent writes. systemctl and
 # systemd-run talk to PID 1 over D-Bus, so unit changes and restarts are not
-# confined by it. Sub-project F (apt upgrades) will need to relax this.
+# confined by it. Host jobs (F) run apt and the dvmhost swap as transient
+# units (systemd-run), so this sandbox stays as is.
 ProtectSystem=strict
 StateDirectory=centrunk-agent
 StateDirectoryMode=0700
+# /run/centrunk-agent (tmpfs, never the microSD card) holds the pre-apply
+# crash copy while an apply runs. Preserved across agent restarts, so an agent
+# that died mid-apply restores it at start; a reboot clears it.
+RuntimeDirectory=centrunk-agent
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 ReadWritePaths=-/opt/centrunk/configs /etc/systemd/system /usr/local/bin
 ProtectHome=yes
 PrivateTmp=yes
