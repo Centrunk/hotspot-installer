@@ -57,6 +57,20 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Resource limits. The soft limit (MemoryHigh) throttles, the hard limit
+# (MemoryMax) OOM-kills. The daily "apt-get -s upgrade" simulation and the
+# version commands run as children inside this cgroup, so they count toward
+# memory.peak and these limits; host jobs (apt upgrade/update, the dvmhost
+# swap) run as transient units outside it. OOMPolicy=continue keeps the agent
+# running if a child is OOM-killed (the default would stop the whole unit).
+# The values start generous and are tightened from the peaks the agent
+# reports in host facts "resources" (shown on the Site agent settings page).
+MemoryHigh=192M
+MemoryMax=256M
+TasksMax=128
+CPUQuota=50%
+OOMPolicy=continue
+Environment=GOMEMLIMIT=96MiB
 
 [Install]
 WantedBy=multi-user.target
