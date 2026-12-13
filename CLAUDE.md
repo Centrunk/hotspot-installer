@@ -33,16 +33,16 @@ TODO.md                  # Project backlog
 ## Installation Script Requirements
 
 ### Target Platform
-- Raspberry Pi OS 64-bit (Bookworm or Trixie) on Raspberry Pi 3/4/5, **or** generic Debian Trixie 64-bit
+- Raspberry Pi OS 64-bit (Bookworm or Trixie) on Raspberry Pi 4 or newer (Pi 4/400/5/500/CM4/CM5; a Pi 3 or older fails `check_platform`), **or** generic Debian Trixie 64-bit
 - Architecture: `aarch64` or `x86_64` accepted; script also maps `armhf` for binary downloads
-- Minimum 4GB RAM (`check_memory`, overridable warning; bypassed by `--skip-platform-check`)
-- Platform check validates: 64-bit arch (aarch64/x86_64), OS is Raspberry Pi OS (via `/etc/rpi-issue`, `PRETTY_NAME`, or `ID=raspbian`) or generic Debian (`ID=debian`), codename (Pi OS: Bookworm/Trixie; Debian: Trixie only), 64-bit OS
+- Minimum 1GB RAM (floor 850,000 kB `MemTotal`) (`check_memory`, overridable warning; bypassed by `--skip-platform-check`)
+- Platform check validates: 64-bit arch (aarch64/x86_64), OS is Raspberry Pi OS (via `/etc/rpi-issue`, `PRETTY_NAME`, or `ID=raspbian`) or generic Debian (`ID=debian`), codename (Pi OS: Bookworm/Trixie; Debian: Trixie only), 64-bit OS, and on Pi hardware (`/proc/device-tree/model` starts with `Raspberry Pi`) a generation of 4 or newer; no device tree (x86, containers) skips the model check
 - On non-Pi hardware the Pi-only steps (firmware build, console-param strip, bluetooth/UART disable) self-skip via their existing `/boot/firmware` and `/proc/device-tree/model` guards
 
 ### Installation Flow (in order)
 1. `check_root` - Must run as root
-2. `check_platform` - Verify Pi OS Bookworm/Trixie or Debian Trixie, 64-bit aarch64/x86_64 (skippable)
-2a. `check_memory` - Verify minimum 4GB RAM (overridable warning; skipped by `--skip-platform-check`)
+2. `check_platform` - Verify Pi OS Bookworm/Trixie or Debian Trixie, 64-bit aarch64/x86_64, Pi 4 or newer on Pi hardware (skippable)
+2a. `check_memory` - Verify minimum 1GB RAM (overridable warning; skipped by `--skip-platform-check`)
 3. `setup_ctrs_user` - Create `ctrs` service account with passwordless sudo, SSH key-only auth, sshd Match block (requires user consent)
 3a. `stop_running_services` - Stop any running centrunk units before touching the install
 4. `install_prerequisites` - apt packages: git, curl, wget, jq, unzip, xz-utils, stm32flash, make, gcc-arm-none-eabi, binutils-arm-none-eabi, libnewlib-arm-none-eabi, gpg, sudo, ca-certificates, vim, libdw-dev

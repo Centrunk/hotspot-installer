@@ -2,7 +2,7 @@
 #
 # Centrunk DVMHost Installation Script
 # Automates installation on Raspberry Pi OS Bookworm/Trixie or Debian Trixie
-# (64-bit aarch64/x86_64). Minimum 4GB RAM.
+# (64-bit aarch64/x86_64). Raspberry Pi 4 or newer. Minimum 1GB RAM.
 #
 # Usage: sudo ./install.sh [options]
 #   Options:
@@ -36,7 +36,7 @@ NC='\033[0m' # No Color
 
 # Installer build timestamp. Auto-updated by .githooks/pre-commit on every commit.
 # Do not edit this line by hand — see .githooks/pre-commit and README.md.
-INSTALLER_VERSION="2026-12-13 02:23:07 UTC"
+INSTALLER_VERSION="2026-12-13 05:07:46 UTC"
 
 # Binary download URL
 DVMHOST_BINS_REPO="https://github.com/Centrunk/dvmbins/raw/master"
@@ -356,12 +356,34 @@ check_platform() {
     else
         print_status "OS Architecture: 64-bit ✓"
     fi
-    
+
+    # Raspberry Pi hardware must be a Pi 4 or newer. The generation is the number
+    # after "Raspberry Pi " (optionally "Compute Module "), so the Pi 400 and 500
+    # pass too; a Zero or Pi 1 has no number there and fails.
+    # Non-Pi hardware, and containers without a device tree, skip this check.
+    local pi_model_str=""
+    if [[ -r /proc/device-tree/model ]]; then
+        pi_model_str=$(tr -d '\0' < /proc/device-tree/model | tr -cd '[:print:]')
+    fi
+    if [[ "$pi_model_str" == "Raspberry Pi"* ]]; then
+        local pi_gen=""
+        if [[ "$pi_model_str" =~ ^Raspberry\ Pi\ (Compute\ Module\ )?([0-9]+) ]]; then
+            pi_gen="${BASH_REMATCH[2]}"
+        fi
+        if [[ -n "$pi_gen" && "$pi_gen" -ge 4 ]]; then
+            print_status "Hardware: $pi_model_str ✓"
+        else
+            print_error "This installer requires a Raspberry Pi 4 or newer"
+            print_error "Detected hardware: $pi_model_str"
+            errors=$((errors + 1))
+        fi
+    fi
+
     # Exit if any checks failed
     if [[ $errors -gt 0 ]]; then
         echo ""
         print_error "Platform verification failed with $errors error(s)"
-        print_error "This installer requires: Raspberry Pi OS (Bookworm/Trixie) or Debian Trixie, 64-bit (aarch64/x86_64)"
+        print_error "This installer requires: Raspberry Pi OS (Bookworm/Trixie) or Debian Trixie, 64-bit (aarch64/x86_64), Raspberry Pi 4 or newer"
         echo ""
         if [[ "$NON_INTERACTIVE" == "true" ]]; then
             print_error "Non-interactive mode: aborting due to platform mismatch"
@@ -381,7 +403,7 @@ check_platform() {
     fi
 }
 
-# Verify the system has enough RAM (minimum 4GB). Treated as part of platform
+# Verify the system has enough RAM (minimum 1GB). Treated as part of platform
 # verification, so --skip-platform-check bypasses it too.
 check_memory() {
     if [[ "$SKIP_PLATFORM_CHECK" == "true" ]]; then
@@ -390,12 +412,12 @@ check_memory() {
         return
     fi
 
-    # Minimum required RAM. MemTotal excludes the GPU/CMA reservation and kernel
-    # reserves, so a genuine 4GB Pi reports as little as ~3.45 GiB (256-512 MB
-    # CMA with the KMS driver, or a legacy gpu_mem firmware split). The floor is
-    # set at 3,400,000 kB (~3.24 GiB) to accept every 4GB configuration while
-    # still rejecting 2GB hardware (~1.9 GiB).
-    local min_kb=3400000
+    # Minimum required RAM. MemTotal excludes the GPU reservation and kernel
+    # reserves, so a genuine 1GB board reports less than 1 GiB (about 0.9 GiB
+    # with the default gpu_mem split). The floor keeps the same ~81% margin the
+    # old 4GB floor used (3,400,000 of 4,194,304 kB): 850,000 kB (~830 MiB)
+    # accepts 1GB hardware while still rejecting 512MB hardware (~430 MiB).
+    local min_kb=850000
 
     local mem_kb
     mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
@@ -415,7 +437,7 @@ check_memory() {
     fi
 
     echo ""
-    print_warning "We *strongly* recommend a minimum of 4GB of RAM. Your system has less than that."
+    print_warning "We *strongly* recommend a minimum of 1GB of RAM. Your system has less than that."
     print_warning "Detected: ${mem_mb} MB"
     echo ""
     if [[ "$NON_INTERACTIVE" == "true" ]]; then

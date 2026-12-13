@@ -10,7 +10,7 @@ Automated installation script for installing [DVMHost](https://github.com/DVMPro
 - Netbird VPN installation
 - Pre-built DVMHost binary download from [Centrunk/dvmbins](https://github.com/Centrunk/dvmbins)
 - Automatic architecture detection (arm64, armhf, amd64)
-- Platform verification (Raspberry Pi OS Bookworm/Trixie or Debian Trixie, 64-bit aarch64/x86_64; minimum 4GB RAM)
+- Platform verification (Raspberry Pi OS Bookworm/Trixie or Debian Trixie, 64-bit aarch64/x86_64; Raspberry Pi 4 or newer; minimum 1GB RAM)
 - Systemd service installation for Control Channel (CC) and Voice Channel (VC)
 - One-liner installation support
 
@@ -207,9 +207,9 @@ Tests run on every push and pull request.
 ## Requirements
 
 - One of:
-  - Raspberry Pi OS 64-bit (Bookworm or Trixie) on a Raspberry Pi 3, 4, or 5
+  - Raspberry Pi OS 64-bit (Bookworm or Trixie) on a Raspberry Pi 4 or newer (4, 400, 5, 500, CM4, CM5)
   - Debian Trixie 64-bit (aarch64 or x86_64)
-- Minimum 4GB RAM
+- Minimum 1GB RAM
 - Internet connection
 - Root/sudo access
 
