@@ -51,6 +51,45 @@ test_rerun_replaces_token_and_binary() {
     assert_mode /etc/centrunk-agent/token 600 root
 }
 
+# An agent self-update still on probation: the previous binary beside the
+# agent and the rollback units armed.
+fake_pending_rollback() {
+    printf 'old agent' > /usr/local/bin/centrunk-agent.prev
+    chmod 0755 /usr/local/bin/centrunk-agent.prev
+    printf '[Timer]\n' > /etc/systemd/system/centrunk-agent-rollback.timer
+    printf '[Service]\n' > /etc/systemd/system/centrunk-agent-rollback.service
+}
+
+test_rerun_clears_a_pending_rollback() {
+    local out="${T_OUT}/pending-rollback.out"
+    use_key current
+    setup_agent_release current v1
+    run_agent_install "$out"
+    assert_not_contains "$T_SYSTEMCTL_LOG" "rollback"
+    fake_pending_rollback
+    setup_agent_release current v2
+    SITE_AGENT_TOKEN="$T_TOKEN2"
+    install_site_agent > "$out" 2>&1
+    assert_contains /usr/local/bin/centrunk-agent "v2"
+    assert_absent /usr/local/bin/centrunk-agent.prev
+    assert_absent /etc/systemd/system/centrunk-agent-rollback.timer
+    assert_absent /etc/systemd/system/centrunk-agent-rollback.service
+    assert_contains "$T_SYSTEMCTL_LOG" "disable --now centrunk-agent-rollback.timer"
+}
+
+test_refused_rerun_keeps_a_pending_rollback() {
+    local out="${T_OUT}/refused-rollback.out"
+    use_key current
+    setup_agent_release current v1
+    run_agent_install "$out"
+    fake_pending_rollback
+    write_manifest "" "$T_VERSION" "$T_SHA_A" "$T_SHA_B"
+    SITE_AGENT_TOKEN="$T_TOKEN2"
+    install_site_agent > "$out" 2>&1
+    [[ -e /usr/local/bin/centrunk-agent.prev ]] || fail ".prev was removed"
+    [[ -e /etc/systemd/system/centrunk-agent-rollback.timer ]] || fail "the rollback timer was removed"
+}
+
 test_bad_signature_installs_nothing() {
     local out="${T_OUT}/badsig.out"
     use_key current

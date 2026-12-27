@@ -28,6 +28,11 @@ if [[ "$(embedded AGENT_MANIFEST_PUBKEY2)" != "$want" ]]; then
     echo "AGENT_MANIFEST_PUBKEY2 differs from agent/internal/manifest/pubkey2.txt"
     status=1
 fi
+want=$(tr -d '[:space:]' < "${AGENT_DIR}/internal/manifest/pubkey_backup.txt")
+if [[ "$(embedded AGENT_MANIFEST_PUBKEY_BACKUP)" != "$want" ]]; then
+    echo "AGENT_MANIFEST_PUBKEY_BACKUP differs from agent/internal/manifest/pubkey_backup.txt"
+    status=1
+fi
 if ! cmp -s "${REPO_DIR}/systemd/centrunk-agent.service" "${AGENT_DIR}/systemd/centrunk-agent.service"; then
     echo "systemd/centrunk-agent.service differs from agent/systemd/centrunk-agent.service"
     status=1

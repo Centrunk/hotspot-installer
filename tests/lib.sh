@@ -140,6 +140,7 @@ teardown_suite() {
 # sudo user with mode 0775 (as fix_permissions leaves it today).
 reset_host() {
     rm -rf /etc/centrunk-agent /var/lib/centrunk-agent /usr/local/bin/centrunk-agent \
+        /usr/local/bin/centrunk-agent.prev /etc/systemd/system/centrunk-agent-rollback.* \
         /usr/local/bin/.centrunk-agent.* /etc/systemd/system/centrunk-agent.service \
         /etc/systemd/system/.centrunk-agent.* /etc/systemd/system/centrunk.*.service /opt/centrunk
     mkdir -p /opt/centrunk/configs /etc/systemd/system
@@ -213,6 +214,7 @@ t_arch() {
 use_key() {
     AGENT_MANIFEST_PUBKEY=$(new_key "$1")
     AGENT_MANIFEST_PUBKEY2=""
+    AGENT_MANIFEST_PUBKEY_BACKUP=""
 }
 
 # setup_agent_release KEYNAME [LABEL]: fake agent binaries for both arches and

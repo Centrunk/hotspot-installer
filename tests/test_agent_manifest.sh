@@ -29,6 +29,8 @@ test_embedded_keys_are_well_formed() {
         agent_write_pubkey_pem "$AGENT_MANIFEST_PUBKEY2" "$T_OUT/k2.pem" || fail "AGENT_MANIFEST_PUBKEY2 is malformed"
         openssl pkey -pubin -in "$T_OUT/k2.pem" -noout || fail "openssl rejects AGENT_MANIFEST_PUBKEY2"
     fi
+    agent_write_pubkey_pem "$AGENT_MANIFEST_PUBKEY_BACKUP" "$T_OUT/k3.pem" || fail "AGENT_MANIFEST_PUBKEY_BACKUP is malformed"
+    openssl pkey -pubin -in "$T_OUT/k3.pem" -noout || fail "openssl rejects AGENT_MANIFEST_PUBKEY_BACKUP"
 }
 
 test_manifest_signed_by_current_key_verifies() {
@@ -43,6 +45,20 @@ test_manifest_signed_by_rotation_key_verifies() {
     AGENT_MANIFEST_PUBKEY2=$(new_key next)
     write_manifest next "$T_VERSION" "$T_SHA_A" "$T_SHA_B"
     assert_eq "$(verify_fixture)" "$T_VERSION $T_SHA_A $T_SHA_B"
+}
+
+test_manifest_signed_by_backup_key_verifies() {
+    use_key current
+    AGENT_MANIFEST_PUBKEY_BACKUP=$(new_key backup)
+    write_manifest backup "$T_VERSION" "$T_SHA_A" "$T_SHA_B"
+    assert_eq "$(verify_fixture)" "$T_VERSION $T_SHA_A $T_SHA_B"
+}
+
+test_malformed_backup_key_refuses_everything() {
+    use_key current
+    AGENT_MANIFEST_PUBKEY_BACKUP="garbage"
+    write_manifest current "$T_VERSION" "$T_SHA_A" "$T_SHA_B"
+    assert_fails verify_fixture
 }
 
 test_manifest_signed_by_unknown_key_refused() {

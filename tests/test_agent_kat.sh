@@ -13,6 +13,7 @@ KAT_DIR="${REPO_DIR}/tests/fixtures/kat"
 kat_use_test_key() {
     AGENT_MANIFEST_PUBKEY=$(cat "$KAT_DIR/pubkey.b64")
     AGENT_MANIFEST_PUBKEY2=""
+    AGENT_MANIFEST_PUBKEY_BACKUP=""
 }
 
 test_go_signed_manifests_verify() {

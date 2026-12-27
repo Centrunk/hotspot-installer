@@ -36,7 +36,7 @@ NC='\033[0m' # No Color
 
 # Installer build timestamp. Auto-updated by .githooks/pre-commit on every commit.
 # Do not edit this line by hand — see .githooks/pre-commit and README.md.
-INSTALLER_VERSION="2026-12-13 05:07:46 UTC"
+INSTALLER_VERSION="2026-12-27 00:10:56 UTC"
 
 # Binary download URL
 DVMHOST_BINS_REPO="https://github.com/Centrunk/dvmbins/raw/master"
@@ -74,10 +74,12 @@ NETBIRD_AUTO_CONNECTED=false
 # Site agent (myCTRS): installed only when the device download returns an
 # X-Site-Agent-Token header. ed25519 public keys (raw 32 bytes, base64) that
 # sign /api/agent/manifest.json. They MUST equal agent/internal/manifest/
-# pubkey.txt and pubkey2.txt in Centrunk/myctrs (tests/check-agent-sync.sh).
-# The second is empty except during a key rotation; either may sign.
+# pubkey.txt, pubkey2.txt and pubkey_backup.txt in Centrunk/myctrs
+# (tests/check-agent-sync.sh). The second is empty except during a key
+# rotation; the third is the offline backup key (agent 0.3.5+); any may sign.
 AGENT_MANIFEST_PUBKEY="bQWb0cVF1+3XCgPvl9suzO/UXUBouWdPH59rIDUP9ZQ="
 AGENT_MANIFEST_PUBKEY2=""
+AGENT_MANIFEST_PUBKEY_BACKUP="/WXtM+Lm45GJ3bqJ19T3ddSy2dm+X6jKk89l0/OzjJA="
 AGENT_BIN="/usr/local/bin/centrunk-agent"     # the unit's ExecStart
 AGENT_ETC="/etc/centrunk-agent"               # token (0600) and config.json
 AGENT_UNIT="centrunk-agent.service"           # never matched by centrunk.*.service cleanup
@@ -1321,7 +1323,7 @@ agent_write_pubkey_pem() {
 # Verify manifest file $1 (scratch dir $2) like the agent's manifest.Verify:
 # shape first (version; exactly linux-amd64 and linux-arm64 as lowercase
 # sha256; a 64-byte base64 signature), then the ed25519 signature against the
-# embedded keys. Both keys must be well formed; either may sign. On success
+# embedded keys. Every non-empty key must be well formed; any may sign. On success
 # prints "<version> <sha256 linux-amd64> <sha256 linux-arm64>"; otherwise
 # prints nothing and returns 1.
 agent_verify_manifest() {
@@ -1343,7 +1345,11 @@ agent_verify_manifest() {
     if [[ -n "$AGENT_MANIFEST_PUBKEY2" ]]; then
         agent_write_pubkey_pem "$AGENT_MANIFEST_PUBKEY2" "${work}/pubkey2.pem" || return 1
     fi
-    for pem in "${work}/pubkey1.pem" "${work}/pubkey2.pem"; do
+    rm -f "${work}/pubkey3.pem"
+    if [[ -n "$AGENT_MANIFEST_PUBKEY_BACKUP" ]]; then
+        agent_write_pubkey_pem "$AGENT_MANIFEST_PUBKEY_BACKUP" "${work}/pubkey3.pem" || return 1
+    fi
+    for pem in "${work}/pubkey1.pem" "${work}/pubkey2.pem" "${work}/pubkey3.pem"; do
         [[ -f "$pem" ]] || continue
         if openssl pkeyutl -verify -pubin -inkey "$pem" -rawin \
             -in "${work}/manifest.msg" -sigfile "${work}/manifest.sig" >/dev/null 2>&1; then
@@ -1496,12 +1502,29 @@ agent_install_steps() {
         return 1
     fi
     AGENT_FILES_INSTALLED=true
+    agent_clear_rollback
     if ! systemctl daemon-reload || ! systemctl enable "$AGENT_UNIT" \
         || ! systemctl restart "$AGENT_UNIT"; then
         AGENT_FAIL_REASON="could not start ${AGENT_UNIT}"
         return 1
     fi
     AGENT_INSTALLED_VERSION="$version"
+}
+
+# Drop what an agent self-update left behind: its rollback timer (the unit
+# files of agent 0.3.5+, the transient timer of older ones) and the previous
+# binary, <bin>.prev. The binary just placed is the known-good one, and a
+# pending rollback would put the older agent over it. Called only once the new
+# files are in place, so a failed write keeps the rollback. Best effort:
+# without .prev a rollback that still fires does nothing.
+agent_clear_rollback() {
+    local units="/etc/systemd/system/centrunk-agent-rollback"
+    if [[ ! -e "${AGENT_BIN}.prev" && ! -e "${units}.timer" && ! -e "${units}.service" ]]; then
+        return 0
+    fi
+    systemctl disable --now centrunk-agent-rollback.timer >/dev/null 2>&1 || true
+    systemctl stop centrunk-agent-probation.timer >/dev/null 2>&1 || true
+    rm -f "${AGENT_BIN}.prev" "${units}.timer" "${units}.service" || true
 }
 
 # Install the myCTRS site agent when the device download returned a token

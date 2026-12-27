@@ -9,6 +9,7 @@ fake_myctrs() {
     mkdir -p "$d/agent/internal/manifest" "$d/agent/systemd"
     printf '%s\n' "$AGENT_MANIFEST_PUBKEY" > "$d/agent/internal/manifest/pubkey.txt"
     printf '%s' "$AGENT_MANIFEST_PUBKEY2" > "$d/agent/internal/manifest/pubkey2.txt"
+    printf '%s\n' "$AGENT_MANIFEST_PUBKEY_BACKUP" > "$d/agent/internal/manifest/pubkey_backup.txt"
     cp "$REPO_DIR/systemd/centrunk-agent.service" "$d/agent/systemd/"
     echo "$d"
 }
@@ -26,6 +27,13 @@ test_sync_check_fails_on_key_or_unit_drift() {
     assert_fails bash "$REPO_DIR/tests/check-agent-sync.sh" "$d"
     d=$(fake_myctrs)
     echo "# drift" >> "$d/agent/systemd/centrunk-agent.service"
+    assert_fails bash "$REPO_DIR/tests/check-agent-sync.sh" "$d"
+}
+
+test_sync_check_fails_on_backup_key_drift() {
+    local d
+    d=$(fake_myctrs)
+    new_key rotated > "$d/agent/internal/manifest/pubkey_backup.txt"
     assert_fails bash "$REPO_DIR/tests/check-agent-sync.sh" "$d"
 }
 

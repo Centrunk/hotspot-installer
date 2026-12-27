@@ -57,6 +57,11 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# The agent only dials out and never listens: this blocks bind() to IPv4/IPv6
+# ports, not outgoing connections, AF_UNIX or the transient units it starts.
+# Needs systemd 249+ (Bookworm has 252); older systemd ignores the unknown
+# key with a warning, and a kernel without BPF support skips it.
+SocketBindDeny=any
 # Resource limits. The soft limit (MemoryHigh) throttles, the hard limit
 # (MemoryMax) OOM-kills. The daily "apt-get -s upgrade" simulation and the
 # version commands run as children inside this cgroup, so they count toward
