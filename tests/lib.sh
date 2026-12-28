@@ -230,11 +230,12 @@ setup_agent_release() {
         "$(sha256sum < "$T_STATE/bin/linux-arm64" | cut -d' ' -f1)"
 }
 
-# run_agent_install OUT: install_site_agent with T_TOKEN, output to OUT; the
-# token must never be printed.
+# run_agent_install OUT: install and start the site agent with T_TOKEN, output
+# to OUT; the token must never be printed.
 run_agent_install() {
     SITE_AGENT_TOKEN="$T_TOKEN"
     install_site_agent > "$1" 2>&1
+    start_site_agent >> "$1" 2>&1
     assert_not_contains "$1" "$T_TOKEN"
 }
 

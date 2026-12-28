@@ -36,7 +36,7 @@ NC='\033[0m' # No Color
 
 # Installer build timestamp. Auto-updated by .githooks/pre-commit on every commit.
 # Do not edit this line by hand — see .githooks/pre-commit and README.md.
-INSTALLER_VERSION="2026-12-27 00:10:56 UTC"
+INSTALLER_VERSION="2026-12-28 19:18:57 UTC"
 
 # Binary download URL
 DVMHOST_BINS_REPO="https://github.com/Centrunk/dvmbins/raw/master"
@@ -70,6 +70,7 @@ FIRMWARE_CHANGED=true
 NETBIRD_SETUP_KEY=""
 NETBIRD_HOSTNAME=""
 NETBIRD_AUTO_CONNECTED=false
+SERVICES_TO_START=()                          # set by install_services, read by start_services
 
 # Site agent (myCTRS): installed only when the device download returns an
 # X-Site-Agent-Token header. ed25519 public keys (raw 32 bytes, base64) that
@@ -1503,9 +1504,9 @@ agent_install_steps() {
     fi
     AGENT_FILES_INSTALLED=true
     agent_clear_rollback
-    if ! systemctl daemon-reload || ! systemctl enable "$AGENT_UNIT" \
-        || ! systemctl restart "$AGENT_UNIT"; then
-        AGENT_FAIL_REASON="could not start ${AGENT_UNIT}"
+    # Enabled only: start_site_agent starts it once NetBird has joined.
+    if ! systemctl daemon-reload || ! systemctl enable "$AGENT_UNIT"; then
+        AGENT_FAIL_REASON="could not enable ${AGENT_UNIT}"
         return 1
     fi
     AGENT_INSTALLED_VERSION="$version"
@@ -1551,7 +1552,7 @@ install_site_agent() {
         AGENT_FAIL_REASON="could not create a temporary directory"
     elif agent_install_steps "$work"; then
         STATUS_SITE_AGENT="installed (${AGENT_INSTALLED_VERSION})"
-        print_status "Site agent ${AGENT_INSTALLED_VERSION} installed and started (${AGENT_UNIT})"
+        print_status "Site agent ${AGENT_INSTALLED_VERSION} installed and enabled (${AGENT_UNIT})"
     fi
     if [[ -z "$STATUS_SITE_AGENT" ]]; then
         AGENT_FAIL_REASON="${AGENT_FAIL_REASON:-unknown error}"
@@ -1567,6 +1568,22 @@ install_site_agent() {
     [[ -n "${work:-}" ]] && rm -rf "$work"
     SITE_AGENT_TOKEN=""
     return 0
+}
+
+# Start the site agent if this run installed it. Restart, not start: on a
+# re-run the old agent may still be running. Never fails the install.
+start_site_agent() {
+    if [[ "$STATUS_SITE_AGENT" != installed* ]]; then
+        return 0
+    fi
+    if systemctl restart "$AGENT_UNIT"; then
+        print_status "Site agent started (${AGENT_UNIT})"
+        return 0
+    fi
+    AGENT_FAIL_REASON="could not start ${AGENT_UNIT}"
+    STATUS_SITE_AGENT="failed (${AGENT_FAIL_REASON})"
+    print_error "Site agent installed but failed to start: ${AGENT_FAIL_REASON}"
+    print_error "Check 'systemctl status ${AGENT_UNIT}', or re-run the installer to try again."
 }
 
 # Install systemd services
@@ -1692,15 +1709,28 @@ install_services() {
 
     rm -rf "$tmp_dir"
 
-    # Reload systemd and enable+start services
+    # Enable now so a reboot brings the services up even if this run is cut
+    # short; start_services starts them once NetBird has joined.
     systemctl daemon-reload
 
     for svc in "${services[@]}"; do
-        systemctl enable --now "$svc" 2>/dev/null || true
+        systemctl enable "$svc" 2>/dev/null || true
     done
 
+    SERVICES_TO_START=("${services[@]}")
     STATUS_SERVICES="installed (${#services[@]} services)"
-    print_status "Systemd services installed, enabled, and started"
+    print_status "Systemd services installed and enabled"
+}
+
+# Start the units install_services installed. Does nothing if it installed none.
+start_services() {
+    local svc
+    for svc in "${SERVICES_TO_START[@]}"; do
+        print_status "Starting ${svc}..."
+        if ! systemctl start "$svc"; then
+            print_warning "Could not start ${svc} - check 'systemctl status ${svc}'"
+        fi
+    done
 }
 
 # Create the ctrs service account for Ansible automation access.
@@ -1985,10 +2015,14 @@ main() {
     setup_device_config
     load_netbird_hostname
     set_hostname
-    connect_netbird
     install_services
     fix_permissions
     install_site_agent
+    # NetBird can change the host's DNS, so join only once every download is done.
+    connect_netbird
+    # Services start last, with the VPN already up.
+    start_services
+    start_site_agent
     print_summary
 }
 

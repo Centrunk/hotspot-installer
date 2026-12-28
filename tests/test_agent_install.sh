@@ -13,6 +13,7 @@ test_token_from_download_installs_agent() {
     setup_device_config > "$out" 2>&1
     assert_eq "$SITE_AGENT_TOKEN" "$T_TOKEN"
     install_site_agent >> "$out" 2>&1
+    start_site_agent >> "$out" 2>&1
     assert_not_contains "$out" "$T_TOKEN"
     assert_eq "$SITE_AGENT_TOKEN" ""
     assert_eq "$STATUS_SITE_AGENT" "installed (${T_VERSION})"
@@ -44,6 +45,7 @@ test_rerun_replaces_token_and_binary() {
     setup_agent_release current v2
     SITE_AGENT_TOKEN="$T_TOKEN2"
     install_site_agent > "$out" 2>&1
+    start_site_agent >> "$out" 2>&1
     assert_not_contains "$out" "$T_TOKEN2"
     assert_eq "$(cat /etc/centrunk-agent/token)" "$T_TOKEN2"
     assert_contains /usr/local/bin/centrunk-agent "v2"
@@ -228,10 +230,15 @@ test_summary_mentions_agent_only_when_attempted() {
     assert_contains "$out" "The site agent was not installed: manifest download failed"
 }
 
-# Fakes whose systemctl fails: PATH is changed inside the test's subshell only.
+# use_failing_systemctl VERB: a fake systemctl that fails only for VERB (e.g.
+# restart). PATH is changed inside the test's subshell only.
 use_failing_systemctl() {
     mkdir -p "${T_OUT}/failbin"
-    printf '#!/bin/bash\necho "$*" >> /tmp/systemctl.log\nexit 1\n' > "${T_OUT}/failbin/systemctl"
+    cat > "${T_OUT}/failbin/systemctl" <<EOF
+#!/bin/bash
+echo "\$*" >> /tmp/systemctl.log
+[[ "\$1" != "$1" ]]
+EOF
     chmod +x "${T_OUT}/failbin/systemctl"
     PATH="${T_OUT}/failbin:${PATH}"
 }
@@ -240,7 +247,7 @@ test_start_failure_says_installed_but_failed_to_start() {
     local out="${T_OUT}/startfail.out"
     use_key current
     setup_agent_release current
-    use_failing_systemctl
+    use_failing_systemctl restart
     run_agent_install "$out"
     assert_eq "$STATUS_SITE_AGENT" "failed (could not start centrunk-agent.service)"
     assert_contains "$out" "Site agent installed but failed to start"
