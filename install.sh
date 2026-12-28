@@ -36,7 +36,7 @@ NC='\033[0m' # No Color
 
 # Installer build timestamp. Auto-updated by .githooks/pre-commit on every commit.
 # Do not edit this line by hand — see .githooks/pre-commit and README.md.
-INSTALLER_VERSION="2026-12-28 19:18:57 UTC"
+INSTALLER_VERSION="2026-12-28 19:57:22 UTC"
 
 # Binary download URL
 DVMHOST_BINS_REPO="https://github.com/Centrunk/dvmbins/raw/master"
@@ -1682,6 +1682,8 @@ install_services() {
         if ! curl -fsSL -o "$vc_template" "$vc_url"; then
             print_error "Failed to download centrunk.vc.service template from ${vc_url}"
             rm -rf "$tmp_dir"
+            # The setup key is only in memory: join now or the box stays off the VPN.
+            connect_netbird
             exit 1
         fi
     fi
@@ -1700,6 +1702,8 @@ install_services() {
             if ! curl -fsSL -o "${tmp_dir}/${svc}" "$url"; then
                 print_error "Failed to download ${svc} from ${url}"
                 rm -rf "$tmp_dir"
+                # As above: do not lose the setup key.
+                connect_netbird
                 exit 1
             fi
             cp "${tmp_dir}/${svc}" /etc/systemd/system/

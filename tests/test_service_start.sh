@@ -43,6 +43,31 @@ test_service_start_failure_warns_and_continues() {
     assert_contains "$out" "Could not start centrunk.cc.service"
 }
 
+# assert_joins_before_exit UNIT CONFIG: with UNIT missing from the server,
+# install_services must join NetBird with the setup key, then exit 1.
+assert_joins_before_exit() {
+    local log="${T_OUT}/join-$1.log" rc=0
+    printf '#!/bin/bash\necho "$*" >> "%s"\n' "$log" > "${T_FAKEBIN}/netbird"
+    chmod +x "${T_FAKEBIN}/netbird"
+    : > "$log"
+    rm "$T_STATE/raw/systemd/$1"
+    printf '# test config\n' > "/opt/centrunk/configs/$2"
+    NETBIRD_SETUP_KEY="test-setup-key"
+    ( install_services ) > "${T_OUT}/join-$1.out" 2>&1 || rc=$?
+    rm -f "${T_FAKEBIN}/netbird"
+    assert_eq "$rc" "1"
+    assert_contains "${T_OUT}/join-$1.out" "Failed to download $1"
+    assert_contains "$log" "--setup-key test-setup-key"
+}
+
+test_failed_unit_download_joins_netbird_before_exit() {
+    assert_joins_before_exit centrunk.cc.service configCC.yml
+}
+
+test_failed_vc_template_download_joins_netbird_before_exit() {
+    assert_joins_before_exit centrunk.vc.service configVC.yml
+}
+
 test_agent_starts_only_in_start_site_agent() {
     use_key current
     setup_agent_release current
